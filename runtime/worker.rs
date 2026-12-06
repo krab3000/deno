@@ -1196,7 +1196,10 @@ impl MainWorker {
   }
 }
 
-fn common_extensions<
+/// The extensions of deno's runtime snapshot, in its order: an embedder whose other isolates start
+/// from that snapshot (V8 shares one read-only heap among every isolate of the process, so they
+/// all must) builds theirs from this list, then adds its own after it.
+pub fn common_extensions<
   TInNpmPackageChecker: InNpmPackageChecker + 'static,
   TNpmPackageFolderResolver: NpmPackageFolderResolver + 'static,
   TExtNodeSys: ExtNodeSys + 'static,

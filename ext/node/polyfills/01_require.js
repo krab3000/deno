@@ -644,10 +644,18 @@ function executeLoadHookChain(fileUrl, context) {
       const filePath = StringPrototypeStartsWith(loadUrl, "file://")
         ? url.fileURLToPath(loadUrl)
         : loadUrl;
+      // An addon has no source: Node's default load answers `format: "addon"`,
+      // and `Module.prototype.load` then dlopens it through `.node`'s handler.
+      if (StringPrototypeEndsWith(filePath, ".node")) {
+        return { source: null, format: "addon", shortCircuit: true };
+      }
       const source = op_require_read_file(filePath);
+      // A `.json` file is JSON, as Node's default load says, or it'd be compiled as CJS.
+      const format = currentContext?.format ??
+        (StringPrototypeEndsWith(filePath, ".json") ? "json" : undefined);
       return {
         source,
-        format: currentContext?.format ?? undefined,
+        format,
         shortCircuit: true,
       };
     }
@@ -684,7 +692,7 @@ function executeLoadHookChain(fileUrl, context) {
 
 function isValidLoadHookSource(source, format) {
   if (source === null) {
-    return format === "builtin";
+    return format === "builtin" || format === "addon";
   }
   return typeof source === "string" ||
     core.isAnyArrayBuffer(source) ||
@@ -803,6 +811,10 @@ function executeEsmLoadHookChain(fileUrl, context) {
   let index = 0;
   let currentContext = context;
   let effectiveUrl = fileUrl;
+  // What the end of the chain answered. A chain that returns it untouched changed nothing, so
+  // the module loads as it would with no hooks: Rust's default load, which translates CJS and
+  // strips TypeScript (the raw text here would be evaluated as ESM as it is).
+  let defaultResult = null;
 
   function nextLoad(loadUrl, ctx) {
     effectiveUrl = loadUrl;
@@ -828,11 +840,12 @@ function executeEsmLoadHookChain(fileUrl, context) {
         }
         try {
           const source = op_require_read_file(url.fileURLToPath(loadUrl));
-          return {
+          defaultResult = {
             source,
             format: currentContext?.format,
             shortCircuit: true,
           };
+          return defaultResult;
         } catch {
           // Any sync read failure (file absent from disk because it's
           // embedded in a compiled binary's eszip, permission errors,
@@ -862,7 +875,7 @@ function executeEsmLoadHookChain(fileUrl, context) {
   }
 
   const result = nextLoad(fileUrl, context);
-  return { result, effectiveUrl };
+  return { result, effectiveUrl, untouched: result === defaultResult };
 }
 
 function _startEsmLoadLoop() {
@@ -892,7 +905,9 @@ function _startEsmLoadLoop() {
         const effectiveUrl = chainResult?.effectiveUrl ?? null;
         if (result?.format === "builtin") {
           op_module_hooks_respond_load(id, null, "builtin", null, null);
-        } else if (result !== null && result.source != null) {
+        } else if (
+          result !== null && result.source != null && !chainResult.untouched
+        ) {
           const source = loadHookSourceToString(result.source);
           const format = result.format || null;
           op_module_hooks_respond_load(id, source, format, null, null);
