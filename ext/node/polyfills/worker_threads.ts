@@ -1318,8 +1318,22 @@ internals.__initWorkerThreads = (
     parentPort.listenerCount = () => 0;
 
     parentPort.emit = () => notImplemented("parentPort.emit");
-    parentPort.removeAllListeners = () =>
-      notImplemented("parentPort.removeAllListeners");
+    // Every listener of `name`, or of every event: what `on`, `once` and `off` keep.
+    parentPort.removeAllListeners = function (name) {
+      const names = name === undefined
+        ? ObjectKeys(parentPortListeners)
+        : [name];
+      for (let i = 0; i < names.length; i++) {
+        const map = parentPortListeners[names[i]];
+        if (map === undefined) continue;
+        const listeners = [];
+        map.forEach((_wrapper, listener) => ArrayPrototypePush(listeners, listener));
+        for (let j = 0; j < listeners.length; j++) {
+          parentPort.off(names[i], listeners[j]);
+        }
+      }
+      return parentPort;
+    };
 
     nativeAddEventListener("offline", () => {
       parentPort.emit("close");
