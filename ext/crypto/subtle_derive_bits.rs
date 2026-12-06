@@ -439,6 +439,34 @@ pub fn run(
   }
 
   let length_u32 = length.map(|l| l as u32);
+  if length_u32.is_some_and(|l| l > crate::limits::MAX_DERIVED_BITS) {
+    return Err(op_error(
+      "The length is larger than this runtime allows".to_string(),
+    ));
+  }
+  match &params {
+    SubtleDeriveBitsParams::Pbkdf2 { iterations, .. }
+      if *iterations > crate::limits::MAX_PBKDF2_ITERATIONS =>
+    {
+      return Err(op_error(
+        "iterations is larger than this runtime allows".to_string(),
+      ));
+    }
+    SubtleDeriveBitsParams::Argon2 {
+      memory,
+      passes,
+      parallelism,
+      ..
+    } if *memory > crate::limits::MAX_ARGON2_MEMORY_KIB
+      || *passes > crate::limits::MAX_ARGON2_PASSES
+      || *parallelism > crate::limits::MAX_ARGON2_PARALLELISM =>
+    {
+      return Err(op_error(
+        "The Argon2 parameters are larger than this runtime allows".to_string(),
+      ));
+    }
+    _ => {}
+  }
   match params {
     SubtleDeriveBitsParams::Pbkdf2 {
       hash_name,

@@ -58,6 +58,7 @@ mod generate_key;
 mod import_key;
 mod key;
 mod key_store;
+pub mod limits;
 mod make_key;
 mod mldsa;
 mod mlkem;

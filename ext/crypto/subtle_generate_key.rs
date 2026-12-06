@@ -114,6 +114,13 @@ impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
               "Missing 'modulusLength'",
             )
           })?;
+        if modulus_length > crate::limits::MAX_RSA_MODULUS_BITS {
+          return Err(make_err(
+            prefix.clone(),
+            context.borrowed(),
+            "'modulusLength' is larger than this runtime allows",
+          ));
+        }
         let public_exponent = read_buffer_bytes(scope, *o, b"publicExponent")
           .ok_or_else(|| {
           make_err(
@@ -166,6 +173,13 @@ impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
           make_err(prefix.clone(), context.borrowed(), "Missing 'hash'")
         })?;
         let length = read_u32_member(scope, *o, b"length");
+        if length.is_some_and(|l| l > crate::limits::MAX_DERIVED_BITS) {
+          return Err(make_err(
+            prefix.clone(),
+            context.borrowed(),
+            "'length' is larger than this runtime allows",
+          ));
+        }
         Self::Hmac {
           hash: hash_name,
           length,
@@ -175,6 +189,13 @@ impl<'a> WebIdlConverter<'a> for GenerateKeyAlgorithm {
         let length = obj
           .as_ref()
           .and_then(|o| read_u32_member(scope, **o, b"length"));
+        if length.is_some_and(|l| l > crate::limits::MAX_DERIVED_BITS) {
+          return Err(make_err(
+            prefix.clone(),
+            context.borrowed(),
+            "'length' is larger than this runtime allows",
+          ));
+        }
         Self::Kmac {
           name: canonical,
           length,

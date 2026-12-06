@@ -13,6 +13,11 @@ description = "Web Cryptography API implementation for Deno"
 [lib]
 path = "lib.rs"
 
+[features]
+# Caps on what one WebCrypto call may ask for (limits.rs): RSA key size,
+# PBKDF2 iterations, Argon2 memory, passes and lanes, derived length.
+isolated = []
+
 [dependencies]
 aes.workspace = true
 aes-gcm.workspace = true
