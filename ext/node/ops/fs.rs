@@ -328,6 +328,10 @@ pub fn op_node_fs_exists_sync(
   state: &mut OpState,
   #[string] path: &str,
 ) -> Result<bool, deno_permissions::PermissionCheckError> {
+  // Node answers `false` for an empty path; the permission check refuses one.
+  if path.is_empty() {
+    return Ok(false);
+  }
   let path_or_err = state.borrow_mut::<PermissionsContainer>().check_open(
     Cow::Borrowed(Path::new(path)),
     OpenAccessKind::ReadNoFollow,
@@ -348,6 +352,9 @@ pub async fn op_node_fs_exists(
   state: Rc<RefCell<OpState>>,
   #[string] path: String,
 ) -> Result<bool, FsError> {
+  if path.is_empty() {
+    return Ok(false);
+  }
   let (fs, path_or_err) = {
     let mut state = state.borrow_mut();
     let path_or_err = state.borrow_mut::<PermissionsContainer>().check_open(
