@@ -111,6 +111,15 @@ pub(crate) fn generate_dispatch_slow(
     quote!()
   };
 
+  // A constructor wraps `this` in its Rust object, so it runs only for `new`: called as a plain
+  // function, `this` is whatever the call had (the global object, say), and wrapping that would
+  // hand the garbage collector an object it doesn't own.
+  let with_construct_check = if generator_state.use_this_cppgc {
+    with_construct_check(generator_state)
+  } else {
+    quote!()
+  };
+
   let with_stack_trace = if generator_state.needs_stack_trace {
     with_stack_trace(generator_state)
   } else {
@@ -193,6 +202,7 @@ pub(crate) fn generate_dispatch_slow(
       #with_scope
       #with_retval
       #with_args
+      #with_construct_check
       #with_validate
       #with_required_check
       #with_opctx
@@ -292,6 +302,25 @@ pub(crate) fn get_prefix(generator_state: &mut GeneratorState) -> String {
       generator_state.self_ty, generator_state.name
     )
   }
+}
+
+pub(crate) fn with_construct_check(
+  generator_state: &mut GeneratorState,
+) -> TokenStream {
+  generator_state.needs_scope = true;
+  generator_state.needs_args = true;
+  let message = format!(
+    "Class constructor {} cannot be invoked without 'new'",
+    generator_state.self_ty
+  );
+  gs_quote!(generator_state(fn_args, scope) =>
+    (if !#fn_args.is_construct_call() {
+      let msg = deno_core::v8::String::new(&mut #scope, #message).unwrap();
+      let exception = deno_core::v8::Exception::type_error(&mut #scope, msg.into());
+      #scope.throw_exception(exception);
+      return 1;
+    })
+  )
 }
 
 pub(crate) fn with_required_check(
