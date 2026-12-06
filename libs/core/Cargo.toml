@@ -26,6 +26,9 @@ unsafe_use_unprotected_platform = []
 snapshot_flags_eager_parse = []
 uv_compat_export = []
 v8 = ["v8/v8", "serde_v8/v8"]
+# Op entry points catch Rust panics: the panicking op's isolate is terminated
+# and `JsRuntime::op_panicked` reports it, instead of the process aborting.
+catch_panics = ["deno_ops/catch_panics"]
 
 [dependencies]
 anyhow.workspace = true

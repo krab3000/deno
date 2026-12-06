@@ -236,6 +236,9 @@ pub mod _ops {
   pub use super::ops::OpCtx;
   pub use super::ops::OpCtxs;
   pub use super::ops::OpDeclStorage;
+  pub use super::ops::op_panicked;
+  pub use super::ops::op_panicked_fast;
+  pub use super::ops::op_panicked_slow;
   #[cfg(debug_assertions)]
   pub use super::ops::reentrancy_check;
   pub use super::ops_metrics::OpMetricsEvent;

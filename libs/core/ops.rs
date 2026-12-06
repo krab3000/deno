@@ -472,3 +472,64 @@ mod tests {
     );
   }
 }
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+  if let Some(s) = payload.downcast_ref::<&str>() {
+    (*s).to_string()
+  } else if let Some(s) = payload.downcast_ref::<String>() {
+    s.clone()
+  } else {
+    "a panic with no message".to_string()
+  }
+}
+
+/// Records that `opctx`'s op panicked and terminates its isolate. Called by
+/// op entry points generated with deno_ops' `catch_panics`.
+#[doc(hidden)]
+pub fn op_panicked(opctx: &OpCtx, payload: Box<dyn std::any::Any + Send>) {
+  let msg = format!("{}: {}", opctx.decl().name, panic_message(&*payload));
+  {
+    let mut slot = opctx.runtime_state().op_panicked.borrow_mut();
+    if slot.is_none() {
+      *slot = Some(msg);
+    }
+  }
+  // SAFETY: the op is running on this isolate's thread, inside a callback.
+  let isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(opctx.isolate()) };
+  isolate.terminate_execution();
+}
+
+/// `op_panicked` for a slow call.
+#[doc(hidden)]
+pub fn op_panicked_slow(
+  info: *const v8::FunctionCallbackInfo,
+  payload: Box<dyn std::any::Any + Send>,
+) {
+  // SAFETY: `info` is the live callback info V8 passed to the entry point.
+  let info = unsafe { &*info };
+  let parts = info.get_parts();
+  let args = v8::FunctionCallbackArguments::from_function_callback_info_parts(
+    info, &parts,
+  );
+  // SAFETY: every op function's data is the External of its `OpCtx`.
+  let opctx = unsafe {
+    &*(v8::Local::<v8::External>::cast_unchecked(args.data()).value()
+      as *const OpCtx)
+  };
+  op_panicked(opctx, payload);
+}
+
+/// `op_panicked` for a fast call.
+#[doc(hidden)]
+pub fn op_panicked_fast(
+  options: *mut v8::fast_api::FastApiCallbackOptions,
+  payload: Box<dyn std::any::Any + Send>,
+) {
+  // SAFETY: `options` is the live pointer V8 passed to the fast call, and its
+  // data is the External of the op's `OpCtx`.
+  let opctx = unsafe {
+    &*(v8::Local::<v8::External>::cast_unchecked((*options).data).value()
+      as *const OpCtx)
+  };
+  op_panicked(opctx, payload);
+}

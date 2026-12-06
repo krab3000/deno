@@ -583,6 +583,12 @@ pub(crate) fn generate_dispatch_fast(
     quote!(Self:: #name)
   };
 
+  // With `catch_panics`, the panic handler needs the callback options to find
+  // the op's context and isolate.
+  if cfg!(feature = "catch_panics") {
+    generator_state.needs_fast_api_callback_options = true;
+  }
+
   let mut fastsig_metrics = fastsig.clone();
   fastsig_metrics.ensure_fast_api_callback_options();
 
@@ -616,6 +622,50 @@ pub(crate) fn generate_dispatch_fast(
   let (fastcall_names, fastcall_types): (Vec<_>, Vec<_>) =
     fastsig.input_args(generator_state).into_iter().unzip();
 
+  // The body is a plain Rust fn; the `extern "C"` entry point calls it. With
+  // `catch_panics`, inside `catch_unwind`: a panic terminates the isolate
+  // (`op_panicked_fast`) and the call returns zeroes, which every fast return
+  // type (numbers, bools, pointers, void) accepts.
+  let fast_function_body =
+    format_ident!("{}_body", generator_state.fast_function);
+  let fast_call_body = if cfg!(feature = "catch_panics") {
+    let opts = &generator_state.fast_api_callback_options;
+    quote! {
+      let __catch_panics_opts = #opts;
+      match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(move || {
+        Self::#fast_function_body(this, #( #fastcall_names, )*)
+      })) {
+        Ok(r) => r,
+        Err(payload) => {
+          deno_core::_ops::op_panicked_fast(__catch_panics_opts, payload);
+          #[allow(unused_unsafe)]
+          unsafe { ::std::mem::zeroed() }
+        }
+      }
+    }
+  } else {
+    quote! {}
+  };
+  // Without `catch_panics` the generated code is upstream's: the body is the
+  // `extern "C"` entry point itself.
+  let fast_function = &generator_state.fast_function;
+  let (fast_entry, fast_body_header) = if cfg!(feature = "catch_panics") {
+    (
+      quote! {
+        #[allow(clippy::too_many_arguments)]
+        extern "C" fn #fast_function<'s>(
+          this: deno_core::v8::Local<deno_core::v8::Object>,
+          #( #fastcall_names: #fastcall_types, )*
+        ) -> #output_type {
+          #fast_call_body
+        }
+      },
+      quote! { #[inline(always)] fn #fast_function_body },
+    )
+  } else {
+    (quote! {}, quote! { extern "C" fn #fast_function })
+  };
+
   let fast_fn = gs_quote!(generator_state(result, fast_api_callback_options, fast_function, fast_function_metrics) => {
     #[allow(clippy::too_many_arguments)]
     extern "C" fn #fast_function_metrics<'s>(
@@ -635,8 +685,10 @@ pub(crate) fn generate_dispatch_fast(
       res
     }
 
+    #fast_entry
+
     #[allow(clippy::too_many_arguments)]
-    extern "C" fn #fast_function<'s>(
+    #fast_body_header<'s>(
       this: deno_core::v8::Local<deno_core::v8::Object>,
       #( #fastcall_names: #fastcall_types, )*
     ) -> #output_type {

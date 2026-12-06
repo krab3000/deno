@@ -192,6 +192,7 @@ pub(crate) fn generate_dispatch_async(
     quote!()
   };
 
+  let slow_call = crate::op2::catch_panics_slow(&generator_state.info);
   Ok(gs_quote!(generator_state(info, slow_function) => {
     fn slow_function_impl<'s>(info: *const deno_core::v8::FunctionCallbackInfo) -> usize {
       let info: &'s _ = unsafe { &*info };
@@ -212,7 +213,7 @@ pub(crate) fn generate_dispatch_async(
     }
 
     extern "C" fn #slow_function(#info: *const deno_core::v8::FunctionCallbackInfo) {
-      Self::slow_function_impl(#info);
+      #slow_call
     }
   }))
 }

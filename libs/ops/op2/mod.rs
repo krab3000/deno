@@ -762,3 +762,20 @@ mod tests {
     }
   }
 }
+
+/// The body of an op's slow `extern "C"` entry point. With `catch_panics`, a
+/// panic is caught and handed to `deno_core::_ops::op_panicked_slow`, which
+/// terminates the isolate, rather than unwinding into V8, which aborts.
+pub(crate) fn catch_panics_slow(info: &proc_macro2::Ident) -> TokenStream {
+  if cfg!(feature = "catch_panics") {
+    quote::quote! {
+      if let Err(payload) = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+        Self::slow_function_impl(#info);
+      })) {
+        deno_core::_ops::op_panicked_slow(#info, payload);
+      }
+    }
+  } else {
+    quote::quote! { Self::slow_function_impl(#info); }
+  }
+}

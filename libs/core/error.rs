@@ -158,6 +158,9 @@ pub enum CoreErrorKind {
   )]
   ExecutionTerminated,
   #[class(generic)]
+  #[error("An op panicked, and its isolate was terminated: {0}")]
+  OpPanicked(String),
+  #[class(generic)]
   #[error(
     "Promise resolution is still pending but the event loop has already resolved"
   )]

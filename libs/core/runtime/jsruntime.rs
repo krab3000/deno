@@ -526,6 +526,9 @@ pub type CompiledWasmModuleStore = CrossIsolateStore<v8::CompiledWasmModule>;
 /// Internal state for JsRuntime which is stored in one of v8::Isolate's
 /// embedder slots.
 pub struct JsRuntimeState {
+  /// Set when an op panicked (with `catch_panics`): the isolate was terminated
+  /// and the event loop reports this from then on.
+  pub(crate) op_panicked: RefCell<Option<String>>,
   pub(crate) source_mapper: Rc<RefCell<SourceMapper>>,
   pub(crate) op_state: Rc<RefCell<OpState>>,
   pub(crate) shared_array_buffer_store: Option<SharedArrayBufferStore>,
@@ -889,6 +892,7 @@ impl JsRuntime {
         .map(|cbs| (Some(cbs.0), Some(cbs.1)))
         .unwrap_or_default();
     let state_rc = Rc::new(JsRuntimeState {
+      op_panicked: RefCell::new(None),
       source_mapper: Rc::new(RefCell::new(source_mapper)),
       shared_array_buffer_store: options.shared_array_buffer_store,
       compiled_wasm_module_store: options.compiled_wasm_module_store,
@@ -2392,6 +2396,9 @@ impl JsRuntime {
     cx: &mut Context,
     poll_options: PollEventLoopOptions,
   ) -> Poll<Result<(), CoreError>> {
+    if let Some(msg) = self.op_panicked() {
+      return Poll::Ready(Err(CoreErrorKind::OpPanicked(msg).into_box()));
+    }
     let has_inspector = self.inner.state.has_inspector.get();
 
     // SAFETY: We know this isolate is valid and non-null at this time
@@ -2419,7 +2426,16 @@ impl JsRuntime {
     if has_inspector {
       isolate.set_idle(result.is_pending());
     }
+    if let Some(msg) = self.op_panicked() {
+      return Poll::Ready(Err(CoreErrorKind::OpPanicked(msg).into_box()));
+    }
     result
+  }
+
+  /// The panic of an op that panicked, if one did (with the `catch_panics`
+  /// feature). Its isolate was terminated: drop the runtime.
+  pub fn op_panicked(&self) -> Option<String> {
+    self.inner.state.op_panicked.borrow().clone()
   }
 
   /// Phase-based event loop tick, loosely following libuv's architecture:
