@@ -28,6 +28,9 @@ pub enum BlobError {
   #[class(type)]
   #[error("Blob URLs are not supported in this context")]
   BlobURLsNotSupported,
+  #[class(range)]
+  #[error("The blob store's memory limit was reached")]
+  StoreFull,
   #[class(generic)]
   #[error(transparent)]
   Url(#[from] deno_core::url::ParseError),
@@ -49,6 +52,13 @@ pub trait BlobStoreTrait: Debug + Send + Sync {
   fn insert_object_url(&self, blob: Blob, maybe_location: Option<Url>) -> Url;
   fn remove_object_url(&self, url: &Url);
   fn clear(&self);
+  /// Whether `bytes` more may be stored, asked before `new Blob` stores
+  /// its data: a store with a memory limit says no past it, and the
+  /// constructor throws. Upstream's store has no limit.
+  fn may_store(&self, bytes: usize) -> bool {
+    let _ = bytes;
+    true
+  }
 }
 
 #[derive(Default, Debug)]
@@ -231,10 +241,13 @@ impl BlobPart for SlicedBlobPart {
 pub fn op_blob_create_part(
   state: &mut OpState,
   #[buffer] data: JsBuffer,
-) -> Uuid {
+) -> Result<Uuid, BlobError> {
   let blob_store = state.borrow::<Arc<dyn BlobStoreTrait>>();
+  if !blob_store.may_store(data.len()) {
+    return Err(BlobError::StoreFull);
+  }
   let part = InMemoryBlobPart(data.to_vec());
-  blob_store.insert_part(Arc::new(part))
+  Ok(blob_store.insert_part(Arc::new(part)))
 }
 
 #[derive(FromV8)]
@@ -257,7 +270,7 @@ pub fn op_blob_slice_part(
   let SliceOptions { start, len } = options;
 
   let size = part.size();
-  if start + len > size {
+  if start.checked_add(len).is_none_or(|end| end > size) {
     return Err(BlobError::SizeLargerThanBlobPart);
   }
 

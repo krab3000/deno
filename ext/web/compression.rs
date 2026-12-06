@@ -9,6 +9,7 @@ use brotli::enc::encode::BrotliEncoderParameter;
 use brotli::enc::encode::BrotliEncoderStateStruct;
 use brotli::writer::StandardAlloc;
 use deno_core::convert::Uint8Array;
+use deno_core::OpState;
 use deno_core::op2;
 use flate2::Compression;
 use flate2::write::DeflateDecoder;
@@ -32,6 +33,49 @@ pub enum CompressionError {
   #[class(inherit)]
   #[error(transparent)]
   Io(std::io::Error),
+}
+
+/// The most a `DecompressionStream` may write, in bytes, when put in the
+/// `OpState` before the stream is made: past it, the stream errors. Without
+/// one, there's no limit.
+#[derive(Clone, Copy, Debug)]
+pub struct MaxDecompressedBytes(pub usize);
+
+/// A decoder's output: a `Vec` that refuses to grow past what's left of the
+/// stream's limit.
+struct Out {
+  buf: Vec<u8>,
+  left: usize,
+}
+
+impl Out {
+  fn new(limit: usize) -> Self {
+    Out {
+      buf: Vec::new(),
+      left: limit,
+    }
+  }
+
+  fn drain(&mut self, range: std::ops::RangeFull) -> std::vec::Drain<'_, u8> {
+    self.buf.drain(range)
+  }
+}
+
+impl Write for Out {
+  fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+    if data.len() > self.left {
+      return Err(std::io::Error::other(
+        "the decompressed data exceeds the limit",
+      ));
+    }
+    self.left -= data.len();
+    self.buf.extend_from_slice(data);
+    Ok(data.len())
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
+  }
 }
 
 const BROTLI_COMPRESSION_QUALITY: u32 = 6;
@@ -154,13 +198,13 @@ unsafe impl deno_core::GarbageCollected for CompressionResource {
 
 /// https://wicg.github.io/compression/#supported-formats
 enum Inner {
-  DeflateDecoder(ZlibDecoder<Vec<u8>>),
+  DeflateDecoder(ZlibDecoder<Out>),
   DeflateEncoder(ZlibEncoder<Vec<u8>>),
-  DeflateRawDecoder(DeflateDecoder<Vec<u8>>),
+  DeflateRawDecoder(DeflateDecoder<Out>),
   DeflateRawEncoder(DeflateEncoder<Vec<u8>>),
-  GzDecoder(GzDecoder<Vec<u8>>),
+  GzDecoder(GzDecoder<Out>),
   GzEncoder(GzEncoder<Vec<u8>>),
-  BrotliDecoder(Box<BrotliDecoder<Vec<u8>>>),
+  BrotliDecoder(Box<BrotliDecoder<Out>>),
   BrotliEncoder(Box<RawBrotliEncoder>),
 }
 
@@ -182,26 +226,33 @@ impl std::fmt::Debug for Inner {
 #[op2]
 #[cppgc]
 pub fn op_compression_new(
+  state: &mut OpState,
   #[string] format: &str,
   is_decoder: bool,
 ) -> Result<CompressionResource, CompressionError> {
+  let limit = state
+    .try_borrow::<MaxDecompressedBytes>()
+    .map_or(usize::MAX, |l| l.0);
+  let out = || Out::new(limit);
   let w = Vec::new();
   let inner = match (format, is_decoder) {
-    ("deflate", true) => Inner::DeflateDecoder(ZlibDecoder::new(w)),
+    ("deflate", true) => Inner::DeflateDecoder(ZlibDecoder::new(out())),
     ("deflate", false) => {
       Inner::DeflateEncoder(ZlibEncoder::new(w, Compression::default()))
     }
-    ("deflate-raw", true) => Inner::DeflateRawDecoder(DeflateDecoder::new(w)),
+    ("deflate-raw", true) => {
+      Inner::DeflateRawDecoder(DeflateDecoder::new(out()))
+    }
     ("deflate-raw", false) => {
       Inner::DeflateRawEncoder(DeflateEncoder::new(w, Compression::default()))
     }
-    ("gzip", true) => Inner::GzDecoder(GzDecoder::new(w)),
+    ("gzip", true) => Inner::GzDecoder(GzDecoder::new(out())),
     ("gzip", false) => {
       Inner::GzEncoder(GzEncoder::new(w, Compression::default()))
     }
     ("brotli", true) => {
       // 4096 is the default buffer size used by brotli crate
-      Inner::BrotliDecoder(Box::new(BrotliDecoder::new(w, 4096)))
+      Inner::BrotliDecoder(Box::new(BrotliDecoder::new(out(), 4096)))
     }
     ("brotli", false) => {
       drop(w);
@@ -271,21 +322,26 @@ pub fn op_compression_finish(
     .take()
     .ok_or(CompressionError::ResourceClosed)?;
   let out = match inner {
-    Inner::DeflateDecoder(d) => {
-      d.finish().map_err(CompressionError::IoTypeError)
-    }
+    Inner::DeflateDecoder(d) => d
+      .finish()
+      .map(|o| o.buf)
+      .map_err(CompressionError::IoTypeError),
     Inner::DeflateEncoder(d) => {
       d.finish().map_err(CompressionError::IoTypeError)
     }
-    Inner::DeflateRawDecoder(d) => {
-      d.finish().map_err(CompressionError::IoTypeError)
-    }
+    Inner::DeflateRawDecoder(d) => d
+      .finish()
+      .map(|o| o.buf)
+      .map_err(CompressionError::IoTypeError),
     Inner::DeflateRawEncoder(d) => {
       d.finish().map_err(CompressionError::IoTypeError)
     }
-    Inner::GzDecoder(d) => d.finish().map_err(CompressionError::IoTypeError),
+    Inner::GzDecoder(d) => d
+      .finish()
+      .map(|o| o.buf)
+      .map_err(CompressionError::IoTypeError),
     Inner::GzEncoder(d) => d.finish().map_err(CompressionError::IoTypeError),
-    Inner::BrotliDecoder(d) => d.into_inner().map_err(|_| {
+    Inner::BrotliDecoder(d) => d.into_inner().map(|o| o.buf).map_err(|_| {
       CompressionError::IoTypeError(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         "brotli decompression failed",
