@@ -15,6 +15,10 @@ path = "lib.rs"
 
 [features]
 sync_fs = ["deno_fs/sync_fs", "deno_package_json/sync", "node_resolver/sync"]
+# `node:wasi`'s context refuses to be made: its preopens are the host's real disk, and its
+# methods (an object-wrap class's) aren't ops that an embedder's middleware can disable.
+# For an embedder that brings its own WASI. Off by default.
+no_wasi = []
 
 [dependencies]
 base64.workspace = true

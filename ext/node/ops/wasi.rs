@@ -550,6 +550,14 @@ impl WasiContext {
     #[smi] stderr_fd: i32,
     _return_on_exit: bool,
   ) -> Result<WasiContext, WasiError> {
+    #[cfg(feature = "no_wasi")]
+    {
+      let _ = (state, args, env_pairs, preopens, stdin_fd, stdout_fd, stderr_fd);
+      return Err(WasiError::Type(
+        "node:wasi is unavailable in this runtime (deno_node's `no_wasi`)".into(),
+      ));
+    }
+    #[allow(unreachable_code)]
     let permissions = state.borrow_mut::<PermissionsContainer>().clone();
 
     // Check read and write permissions for each preopened directory
