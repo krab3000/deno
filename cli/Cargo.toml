@@ -66,6 +66,8 @@ v8.workspace = true
 winres.workspace = true
 
 [dependencies]
+# The SQLite the binary links: deno's crates leave it to the binary (the workspace's rusqlite).
+rusqlite = { workspace = true, features = ["bundled"] }
 deno_ast = { workspace = true, features = ["cjs", "codegen", "proposal", "react", "sourcemap", "transforms", "typescript", "view", "visit", "utils"] }
 deno_bundle_runtime.workspace = true
 deno_cache_dir = { workspace = true, features = ["sync"] }
