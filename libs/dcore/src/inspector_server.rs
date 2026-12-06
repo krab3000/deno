@@ -253,6 +253,7 @@ fn handle_ws_request(
       kind: InspectorSessionKind::NonBlocking {
         wait_for_disconnect: true,
       },
+      relay: false,
     };
 
     eprintln!("Debugger session started.");

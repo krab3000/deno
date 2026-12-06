@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::take;
 use std::pin::Pin;
@@ -359,6 +360,11 @@ pub enum InspectorSessionChannels {
 pub struct InspectorSessionProxy {
   pub channels: InspectorSessionChannels,
   pub kind: InspectorSessionKind,
+  /// A worker's end of the session every worker has with the main runtime: it
+  /// relays whatever reaches the main runtime, so it isn't a debugger attached to
+  /// this worker and doesn't count as an active session (else every worker a
+  /// worker starts would wait out the page-wait-for-debugger grace period).
+  pub relay: bool,
 }
 
 /// Creates a pair of inspector session proxies for worker-main communication.
@@ -378,6 +384,7 @@ pub fn create_worker_inspector_session_pair(
     kind: InspectorSessionKind::NonBlocking {
       wait_for_disconnect: false,
     },
+    relay: false,
   };
 
   let worker_side = InspectorSessionProxy {
@@ -388,6 +395,7 @@ pub fn create_worker_inspector_session_pair(
     kind: InspectorSessionKind::NonBlocking {
       wait_for_disconnect: false,
     },
+    relay: true,
   };
 
   (main_side, worker_side)
@@ -547,6 +555,7 @@ impl JsRuntimeInspectorState {
       loop {
         // Do one "handshake" with a newly connected session at a time.
         if let Some(session) = sessions.handshake.take() {
+          let relay = take(&mut sessions.handshake_relay);
           let id = sessions.next_local_id;
           sessions.next_local_id += 1;
           let mut fut =
@@ -560,6 +569,9 @@ impl JsRuntimeInspectorState {
           // to yield back its ID).
           if fut.poll_unpin(cx).is_pending() {
             sessions.established.push(fut);
+            if relay {
+              sessions.relays.insert(id);
+            }
             sessions.insert_local_session(id, session);
 
             // Track the first session as the main session for Target events
@@ -674,6 +686,7 @@ impl JsRuntimeInspectorState {
 
               let prev = sessions.handshake.replace(session);
               assert!(prev.is_none());
+              sessions.handshake_relay = session_proxy.relay;
               continue;
             }
           }
@@ -1461,6 +1474,10 @@ pub struct SessionContainer {
   v8_inspector: Option<Rc<v8::inspector::V8Inspector>>,
   session_rx: UnboundedReceiver<InspectorSessionProxy>,
   handshake: Option<Rc<InspectorSession>>,
+  /// The session in `handshake` is a relay (`InspectorSessionProxy::relay`).
+  handshake_relay: bool,
+  /// Local sessions that are relays, which `active_session_count` leaves out.
+  relays: HashSet<i32>,
   established: FuturesUnordered<InspectorSessionPumpMessages>,
   next_local_id: i32,
   local: HashMap<i32, Rc<InspectorSession>>,
@@ -1532,6 +1549,8 @@ impl SessionContainer {
       v8_inspector: Some(v8_inspector),
       session_rx: new_session_rx,
       handshake: None,
+      handshake_relay: false,
+      relays: HashSet::new(),
       established: FuturesUnordered::new(),
       next_local_id: 1,
       local: HashMap::new(),
@@ -1552,6 +1571,7 @@ impl SessionContainer {
     self.handshake.take();
     self.established.clear();
     self.local.clear();
+    self.relays.clear();
     self.active_session_count.set(0);
   }
 
@@ -1561,7 +1581,7 @@ impl SessionContainer {
     session: Rc<InspectorSession>,
   ) -> Option<Rc<InspectorSession>> {
     let previous = self.local.insert(id, session);
-    if previous.is_none() {
+    if previous.is_none() && !self.relays.contains(&id) {
       self
         .active_session_count
         .set(self.active_session_count.get() + 1);
@@ -1571,7 +1591,7 @@ impl SessionContainer {
 
   fn remove_local_session(&mut self, id: i32) -> Option<Rc<InspectorSession>> {
     let removed = self.local.remove(&id);
-    if removed.is_some() {
+    if removed.is_some() && !self.relays.remove(&id) {
       self
         .active_session_count
         .set(self.active_session_count.get().saturating_sub(1));
@@ -1612,6 +1632,8 @@ impl SessionContainer {
       v8_inspector: Default::default(),
       session_rx: rx,
       handshake: None,
+      handshake_relay: false,
+      relays: HashSet::new(),
       established: FuturesUnordered::new(),
       next_local_id: 1,
       local: HashMap::new(),

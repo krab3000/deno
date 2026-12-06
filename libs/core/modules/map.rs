@@ -1028,7 +1028,10 @@ impl ModuleMap {
           // `node:_http_common` from `node:_http_outgoing`) that the
           // user-facing loader doesn't know about. If the specifier matches
           // a registered lazy ESM entry, use it verbatim.
-          if self.has_lazy_esm_source(&import_specifier)
+          // Only for an internal module's import: a user module's import that the loader (or a
+          // module hook) refused stays refused, `node:fs` included.
+          if is_internal_module_specifier(name.as_str())
+            && self.has_lazy_esm_source(&import_specifier)
             && let Ok(parsed) = ModuleSpecifier::parse(&import_specifier)
           {
             parsed

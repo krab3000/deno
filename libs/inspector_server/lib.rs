@@ -482,6 +482,7 @@ fn handle_ws_request(
       kind: InspectorSessionKind::NonBlocking {
         wait_for_disconnect: true,
       },
+      relay: false,
     };
 
     if new_session_tx
