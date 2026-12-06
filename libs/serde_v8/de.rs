@@ -144,6 +144,10 @@ impl<'de> de::Deserializer<'de> for &'_ mut Deserializer<'_, '_, '_> {
   where
     V: Visitor<'de>,
   {
+    // A Symbol has no ValueType (`from_v8` panics on it).
+    if self.input.is_symbol() {
+      return Err(Error::UnsupportedType);
+    }
     match ValueType::from_v8(self.input) {
       ValueType::Null => self.deserialize_unit(visitor),
       ValueType::Bool => self.deserialize_bool(visitor),

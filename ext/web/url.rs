@@ -36,7 +36,12 @@ struct UrlSerialization(String);
 #[op2]
 #[string]
 pub fn op_url_get_serialization(state: &mut OpState) -> String {
-  state.take::<UrlSerialization>().0
+  // Called without a reparse before it (only JS that reaches the op can):
+  // nothing to give, rather than a panic.
+  state
+    .try_take::<UrlSerialization>()
+    .map(|s| s.0)
+    .unwrap_or_default()
 }
 
 /// Parse `href` without a `base_url`. Fills the out `buf` with URL components.
