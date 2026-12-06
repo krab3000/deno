@@ -29,6 +29,10 @@ v8 = ["v8/v8", "serde_v8/v8"]
 # Op entry points catch Rust panics: the panicking op's isolate is terminated
 # and `JsRuntime::op_panicked` reports it, instead of the process aborting.
 catch_panics = ["deno_ops/catch_panics"]
+# For untrusted code: drops op_panic and the test ops (op_add, op_void_*,
+# op_error_async*) from the built-in ops, and op_print writes to a PrintSink
+# in the OpState instead of the process's stdout and stderr.
+isolated = []
 
 [dependencies]
 anyhow.workspace = true

@@ -166,6 +166,8 @@ pub use crate::ops::OpMetadata;
 pub use crate::ops::OpStackTraceCallback;
 pub use crate::ops::OpState;
 pub use crate::ops::PromiseId;
+#[cfg(feature = "isolated")]
+pub use crate::ops_builtin::PrintSink;
 pub use crate::ops_builtin::op_close;
 pub use crate::ops_builtin::op_print;
 pub use crate::ops_builtin::op_resources;

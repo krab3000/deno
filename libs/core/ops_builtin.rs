@@ -1,8 +1,11 @@
 // Copyright 2018-2026 the Deno authors. MIT license.
 
 use std::cell::RefCell;
+#[cfg(not(feature = "isolated"))]
 use std::io::Write;
+#[cfg(not(feature = "isolated"))]
 use std::io::stderr;
+#[cfg(not(feature = "isolated"))]
 use std::io::stdout;
 use std::rc::Rc;
 
@@ -37,9 +40,9 @@ use crate::runtime::JsRealm;
 use crate::runtime::v8_static_strings;
 
 macro_rules! builtin_ops {
-  ( $($op:ident $(:: $sub:ident)*),* ) => {
+  ( $( $(#[$attr:meta])* $op:ident $(:: $sub:ident)*),* ) => {
     pub const BUILTIN_OPS: &'static [OpDecl] = &[
-      $( $op $(:: $sub) * () ),*
+      $( $(#[$attr])* $op $(:: $sub) * () ),*
     ];
   }
 }
@@ -52,12 +55,19 @@ builtin_ops! {
   op_resources,
   op_wasm_streaming_feed,
   op_wasm_streaming_set_url,
+  #[cfg(not(feature = "isolated"))]
   op_void_sync,
+  #[cfg(not(feature = "isolated"))]
   op_error_async,
+  #[cfg(not(feature = "isolated"))]
   op_error_async_deferred,
+  #[cfg(not(feature = "isolated"))]
   op_void_async,
+  #[cfg(not(feature = "isolated"))]
   op_void_async_deferred,
+  #[cfg(not(feature = "isolated"))]
   op_add,
+  #[cfg(not(feature = "isolated"))]
   op_add_async,
   op_read,
   op_read_all,
@@ -69,6 +79,7 @@ builtin_ops! {
   op_write_type_error,
   op_shutdown,
   op_str_byte_length,
+  #[cfg(not(feature = "isolated"))]
   op_panic,
   op_cancel_handle,
   op_encode_binary_string,
@@ -147,6 +158,7 @@ builtin_ops! {
   ops_builtin_v8::op_get_ext_import_meta_proto
 }
 
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2(fast)]
 pub fn op_panic(#[string] message: String) {
   #[allow(clippy::print_stderr, reason = "intentional panic output")]
@@ -167,37 +179,44 @@ pub fn op_resources(state: &mut OpState) -> Vec<(ResourceId, String)> {
     .collect()
 }
 
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2(fast)]
 fn op_add(a: i32, b: i32) -> i32 {
   a + b
 }
 
 #[allow(clippy::unused_async, reason = "intentially async")]
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2]
 pub async fn op_add_async(a: i32, b: i32) -> i32 {
   a + b
 }
 
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2(fast)]
 pub fn op_void_sync() {}
 
 #[allow(clippy::unused_async, reason = "intentially async")]
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2]
 pub async fn op_void_async() {}
 
 #[allow(clippy::unused_async, reason = "intentially async")]
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2]
 pub async fn op_error_async() -> Result<(), JsErrorBox> {
   Err(JsErrorBox::generic("error"))
 }
 
 #[allow(clippy::unused_async, reason = "intentially async")]
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2(async(deferred), fast)]
 pub async fn op_error_async_deferred() -> Result<(), JsErrorBox> {
   Err(JsErrorBox::generic("error"))
 }
 
 #[allow(clippy::unused_async, reason = "intentially async")]
+#[cfg_attr(feature = "isolated", allow(dead_code))]
 #[op2(async(deferred), fast)]
 pub async fn op_void_async_deferred() {}
 
@@ -230,7 +249,23 @@ pub fn op_cancel_read(state: Rc<RefCell<OpState>>, #[smi] rid: ResourceId) {
   }
 }
 
+/// Where `op_print` writes with the `isolated` feature: put one in the
+/// `OpState`. Without one, what's printed is dropped; it never reaches the
+/// process's stdout or stderr.
+#[cfg(feature = "isolated")]
+pub struct PrintSink(pub Box<dyn Fn(&str, bool)>);
+
+/// With the `isolated` feature, `op_print` writes to the `PrintSink`.
+#[cfg(feature = "isolated")]
+#[op2(fast)]
+pub fn op_print(state: &mut OpState, #[string] msg: &str, is_err: bool) {
+  if let Some(sink) = state.try_borrow::<PrintSink>() {
+    (sink.0)(msg, is_err);
+  }
+}
+
 /// Builtin utility to print to stdout/stderr
+#[cfg(not(feature = "isolated"))]
 #[op2(fast)]
 pub fn op_print(
   #[string] msg: &str,
