@@ -302,10 +302,16 @@ pub struct LibMainWorkerOptions {
   pub disable_offscreen_canvas: bool,
 }
 
+/// Makes the extensions each web worker gets (the main worker's are
+/// `create_custom_worker`'s `custom_extensions`).
+pub type WorkerExtensionsFn = Arc<dyn Fn() -> Vec<Extension> + Send + Sync>;
+
 #[derive(Default, Clone)]
 pub struct LibWorkerFactoryRoots {
   pub compiled_wasm_module_store: CompiledWasmModuleStore,
   pub shared_array_buffer_store: SharedArrayBufferStore,
+  /// Extensions for every web worker, e.g. an embedder's op middleware.
+  pub worker_extensions: Option<WorkerExtensionsFn>,
 }
 
 struct LibWorkerFactorySharedState<TSys: DenoLibSys> {
@@ -330,6 +336,7 @@ struct LibWorkerFactorySharedState<TSys: DenoLibSys> {
   sys: TSys,
   options: LibMainWorkerOptions,
   bundle_provider: Option<Arc<dyn BundleProvider>>,
+  worker_extensions: Option<WorkerExtensionsFn>,
 }
 
 impl<TSys: DenoLibSys> LibWorkerFactorySharedState<TSys> {
@@ -506,7 +513,11 @@ impl<TSys: DenoLibSys> LibWorkerFactorySharedState<TSys> {
           close_on_idle: args.close_on_idle,
           disable_offscreen_canvas: shared.options.disable_offscreen_canvas,
         },
-        extensions: vec![],
+        extensions: shared
+          .worker_extensions
+          .as_ref()
+          .map(|f| f())
+          .unwrap_or_default(),
         startup_snapshot: shared.options.startup_snapshot,
         residual_lazy_js_sources: shared.options.residual_lazy_js_sources,
         residual_lazy_esm_sources: shared.options.residual_lazy_esm_sources,
@@ -622,6 +633,7 @@ impl<TSys: DenoLibSys> LibMainWorkerFactory<TSys> {
         pkg_json_resolver,
         root_cert_store_provider,
         shared_array_buffer_store: roots.shared_array_buffer_store,
+        worker_extensions: roots.worker_extensions,
         storage_key_resolver,
         sys,
         options,
