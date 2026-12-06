@@ -328,13 +328,18 @@ impl RuntimeActivityType {
   const MAX_TYPE: u8 = 4;
 
   pub(crate) fn from_u8(value: u8) -> Self {
-    match value {
+    Self::try_from_u8(value).expect("an activity type below MAX_TYPE")
+  }
+
+  /// The type for `value`, or `None` for a value JS made up.
+  pub(crate) fn try_from_u8(value: u8) -> Option<Self> {
+    Some(match value {
       0 => Self::AsyncOp,
       1 => Self::Resource,
       2 => Self::Timer,
       3 => Self::Interval,
-      _ => unreachable!(),
-    }
+      _ => return None,
+    })
   }
 }
 

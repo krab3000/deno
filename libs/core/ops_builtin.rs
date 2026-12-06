@@ -257,7 +257,7 @@ pub fn op_print(
       Err(e) => return Err(e),
     }
   }
-  out.flush().unwrap();
+  out.flush()?;
   Ok(())
 }
 
@@ -284,13 +284,10 @@ impl Resource for WasmStreamingResource {
     // At this point there are no clones of Rc<WasmStreamingResource> on the
     // resource table, and no one should own a reference outside of the stack.
     // Therefore, we can be sure `self` is the only reference.
-    match Rc::try_unwrap(self) {
-      Ok(wsr) => {
-        wsr.0.into_inner().finish();
-      }
-      _ => {
-        panic!("Couldn't consume WasmStreamingResource.");
-      }
+    // JS can close it while an `op_pipe` still holds a clone: the last one
+    // dropped then drops the WasmStreaming, which V8 treats as an abort.
+    if let Ok(wsr) = Rc::try_unwrap(self) {
+      wsr.0.into_inner().finish();
     }
   }
 }

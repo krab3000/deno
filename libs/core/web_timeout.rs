@@ -150,7 +150,13 @@ impl<R: Reactor> UserTimer<R> {
 
   /// Schedule a wakeup after `delay` from now.
   pub fn schedule(&self, delay: Duration) {
-    let deadline = self.reactor.now().checked_add(delay).unwrap();
+    let now = self.reactor.now();
+    // A delay past what an Instant can hold (setTimeout(f, Infinity)) waits
+    // as long as it can instead of panicking.
+    let deadline = now
+      .checked_add(delay)
+      .or_else(|| now.checked_add(Duration::from_secs(u32::MAX as u64)))
+      .unwrap_or(now);
     self.sleep.change(self.reactor.timer(deadline));
   }
 

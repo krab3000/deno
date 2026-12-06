@@ -76,12 +76,11 @@ pub fn op_leak_tracing_submit(
   #[smi] id: i32,
   #[string] trace: &str,
 ) {
+  let Some(kind) = RuntimeActivityType::try_from_u8(kind) else {
+    return;
+  };
   let context_state = JsRealm::state_from_scope(scope);
-  context_state.activity_traces.submit(
-    RuntimeActivityType::from_u8(kind),
-    id as _,
-    trace,
-  );
+  context_state.activity_traces.submit(kind, id as _, trace);
 }
 
 #[op2]
@@ -109,19 +108,20 @@ pub fn op_leak_tracing_get<'s, 'i>(
   #[smi] kind: u8,
   #[smi] id: i32,
 ) -> v8::Local<'s, v8::Value> {
+  let Some(kind) = RuntimeActivityType::try_from_u8(kind) else {
+    return v8::undefined(scope).into();
+  };
   let context_state = JsRealm::state_from_scope(scope);
-  context_state.activity_traces.get(
-    RuntimeActivityType::from_u8(kind),
-    id as _,
-    |maybe_str| {
+  context_state
+    .activity_traces
+    .get(kind, id as _, |maybe_str| {
       if let Some(s) = maybe_str {
         let v8_str = v8::String::new(scope, s).unwrap();
         v8_str.into()
       } else {
         v8::undefined(scope).into()
       }
-    },
-  )
+    })
 }
 
 /// Schedule the user-timer wake-up.
@@ -319,7 +319,10 @@ pub fn op_eval_context<'s, 'i>(
     Some(array) => {
       let output = v8::PrimitiveArray::new(tc_scope, array.length() as _);
       for i in 0..array.length() {
-        let value = array.get_index(tc_scope, i).unwrap();
+        // A getter on the array can throw: that's the caller's error.
+        let value = array.get_index(tc_scope, i).ok_or_else(|| {
+          JsErrorBox::type_error("Invalid host defined options")
+        })?;
         let value = value
           .try_cast::<v8::Primitive>()
           .map_err(|e| JsErrorBox::from_err(crate::error::DataError(e)))?;
@@ -446,7 +449,10 @@ pub fn op_compile_function<'s, 'i>(
     Some(array) => {
       let output = v8::PrimitiveArray::new(tc_scope, array.length() as _);
       for i in 0..array.length() {
-        let value = array.get_index(tc_scope, i).unwrap();
+        // A getter on the array can throw: that's the caller's error.
+        let value = array.get_index(tc_scope, i).ok_or_else(|| {
+          JsErrorBox::type_error("Invalid host defined options")
+        })?;
         let value = value
           .try_cast::<v8::Primitive>()
           .map_err(|e| JsErrorBox::from_err(crate::error::DataError(e)))?;
@@ -463,9 +469,8 @@ pub fn op_compile_function<'s, 'i>(
   for i in 0..params_buf.length() {
     let ext = params_buf
       .get_index(tc_scope, i)
-      .unwrap()
-      .try_into()
-      .unwrap();
+      .and_then(|v| v.try_into().ok())
+      .ok_or_else(|| JsErrorBox::type_error("Invalid parameter name"))?;
     params.push(ext);
   }
 
@@ -741,7 +746,8 @@ impl v8::ValueSerializerImpl for SerializeDeserialize<'_> {
     }
     if let Some(host_objects) = self.host_objects {
       for i in 0..host_objects.length() {
-        let value = host_objects.get_index(scope, i).unwrap();
+        // A getter that throws leaves its exception pending: fail the clone.
+        let value = host_objects.get_index(scope, i)?;
         if value == object {
           value_serializer.write_uint32(i);
           return Some(true);
@@ -906,7 +912,9 @@ pub fn op_serialize<'s, 'i>(
     let state = JsRuntime::state_from(scope);
     for index in 0..transferred_array_buffers.length() {
       let i = v8::Number::new(scope, index as f64).into();
-      let buf = transferred_array_buffers.get(scope, i).unwrap();
+      let buf = transferred_array_buffers.get(scope, i).ok_or_else(|| {
+        JsErrorBox::type_error("Invalid transferredArrayBuffers")
+      })?;
       let buf = v8::Local::<v8::ArrayBuffer>::try_from(buf).map_err(|_| {
         JsErrorBox::type_error(
           "item in transferredArrayBuffers not an ArrayBuffer",
@@ -1016,7 +1024,10 @@ pub fn op_deserialize<'s, 'i>(
     if let Some(shared_array_buffer_store) = &state.shared_array_buffer_store {
       for i in 0..transferred_array_buffers.length() {
         let i = v8::Number::new(scope, i as f64).into();
-        let id_val = transferred_array_buffers.get(scope, i).unwrap();
+        let id_val =
+          transferred_array_buffers.get(scope, i).ok_or_else(|| {
+            JsErrorBox::type_error("Invalid transferredArrayBuffers")
+          })?;
         let id = match id_val.number_value(scope) {
           Some(id) => id as u32,
           None => {
@@ -1416,10 +1427,17 @@ pub fn wasm_streaming_callback<'a>(
   let context_state_rc = JsRealm::state_from_scope(scope);
   let maybe_cb_handle = context_state_rc.js_wasm_streaming_cb.borrow().clone();
   let Some(cb_handle) = maybe_cb_handle else {
-    // The JS handler is registered while the runtime bootstraps, before any
-    // user code can trigger wasm streaming. Reaching this without a handler
-    // means deno_core was misconfigured.
-    panic!("wasm streaming callback invoked before the JS handler was set");
+    // No embedder registered a handler (deno_core alone doesn't): user code
+    // calling `WebAssembly.compileStreaming` gets a rejected promise, not a
+    // panic (this is a V8 callback, so a panic here would abort).
+    let message = v8::String::new(
+      scope,
+      "WebAssembly streaming compilation is not available",
+    )
+    .unwrap();
+    let error = v8::Exception::type_error(scope, message);
+    wasm_streaming.abort(Some(error));
+    return;
   };
 
   let streaming_rid = {
@@ -1454,13 +1472,10 @@ pub fn op_abort_wasm_streaming(
   // At this point there are no clones of Rc<WasmStreamingResource> on the
   // resource table, and no one should own a reference because we're never
   // cloning them. So we can be sure `wasm_streaming` is the only reference.
-  match std::rc::Rc::try_unwrap(wasm_streaming) {
-    Ok(wsr) => {
-      wsr.0.into_inner().abort(Some(error));
-    }
-    _ => {
-      panic!("Couldn't consume WasmStreamingResource.");
-    }
+  // An `op_pipe` still writing to it holds a clone: then it isn't ours to
+  // abort, and closing the resource after the pipe ends finishes it.
+  if let Ok(wsr) = std::rc::Rc::try_unwrap(wasm_streaming) {
+    wsr.0.into_inner().abort(Some(error));
   }
   Ok(())
 }
@@ -1502,6 +1517,10 @@ fn write_line_and_col_to_ret_buf(
   line_number: u32,
   column_number: u32,
 ) {
+  // The buffer comes from JS: a short one gets nothing rather than a panic.
+  if ret_buf.len() < 8 {
+    return;
+  }
   ret_buf[0..4].copy_from_slice(&line_number.to_le_bytes());
   ret_buf[4..8].copy_from_slice(&column_number.to_le_bytes());
 }
@@ -1569,7 +1588,9 @@ pub fn op_current_user_call_site(
     }
   }
 
-  unreachable!("No stack frames found on stack at all");
+  // Reachable from JS (no user frame within the first ten).
+  write_line_and_col_to_ret_buf(ret_buf, 0, 0);
+  "[unknown]".to_string()
 }
 
 /// Set a callback which formats exception messages as stored in
